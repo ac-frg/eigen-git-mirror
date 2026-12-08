@@ -184,6 +184,24 @@ class sparse_product_terms {
   LhsStats& m_lhsStats;
 };
 
+// An entry of lhs * rhs has the inner index of an entry of lhs. Where StorageIndex cannot hold every inner index of
+// lhs, throws std::bad_alloc if a vector of lhs that a term reads holds one beyond its range. The check is structural:
+// such an entry throws even if keep would reject the product entry.
+template <typename StorageIndex, typename Lhs, typename Rhs>
+void check_sparse_product_inner_indices(const Lhs& lhs, const evaluator<Lhs>& lhsEval, const evaluator<Rhs>& rhsEval,
+                                        Index cols) {
+  const Index maxStored = sparse_max_stored_entries<StorageIndex>();
+  if (lhs.innerSize() - 1 <= maxStored) return;
+  Matrix<uint8_t, Dynamic, 1> read = Matrix<uint8_t, Dynamic, 1>::Zero(lhs.outerSize());
+  for (Index j = 0; j < cols; ++j)
+    for (typename evaluator<Rhs>::InnerIterator it(rhsEval, j); it; ++it) read[it.index()] = 1;
+  for (Index k = 0; k < lhs.outerSize(); ++k) {
+    if (!read[k]) continue;
+    for (typename evaluator<Lhs>::InnerIterator it(lhsEval, k); it; ++it)
+      if (Index(it.index()) > maxStored) throw_std_bad_alloc();
+  }
+}
+
 // Computes res = lhs * rhs with sorted inner vectors and no transpose, without the entries that keep rejects. A
 // sparse_accumulator builds each vector of res in res's own storage, which ends with no spare capacity. With
 // sortInner false, some vectors of res may be unsorted: res is then fit only for a change of storage order, which
@@ -214,6 +232,7 @@ static void conservative_sparse_sparse_product_sorted_impl(const Lhs& lhs, const
   ei_declare_aligned_stack_constructed_variable(bool, lhsKnown, scanAll ? 0 : mid, 0);
   sparse_product_lhs_stats<Lhs, StorageIndex> lhsStats(lhs, lhsEval, scanAll, lhsCount, lhsLo, lhsHi, lhsKnown);
 
+  check_sparse_product_inner_indices<StorageIndex>(lhs, lhsEval, rhsEval, cols);
   res.setZero();
   res.data().reserve(lhsEval.nonZerosEstimate() + rhsEval.nonZerosEstimate());
   StorageIndex* outer = res.outerIndexPtr();
