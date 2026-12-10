@@ -443,6 +443,31 @@ void check_additional_math() {
   check_subnormal_math_derivatives<Derivatives>();
 }
 
+static_assert(std::is_trivially_copy_constructible<AutoDiffScalar<Vector2d>>::value,
+              "AutoDiffScalar should be trivially copy constructible for fixed-size derivatives");
+static_assert(std::is_trivially_move_constructible<AutoDiffScalar<Vector2d>>::value,
+              "AutoDiffScalar should be trivially move constructible for fixed-size derivatives");
+static_assert(std::is_nothrow_move_constructible<AutoDiffScalar<VectorXd>>::value,
+              "AutoDiffScalar should be nothrow move constructible");
+static_assert(std::is_nothrow_move_assignable<AutoDiffScalar<VectorXd>>::value,
+              "AutoDiffScalar should be nothrow move assignable");
+
+// Moving takes over dynamic derivatives instead of copying them.
+template <typename = void>
+void check_move_transfers_derivatives() {
+  using AD = AutoDiffScalar<VectorXd>;
+  const VectorXd derivatives = VectorXd::LinSpaced(8, 1.0, 8.0);
+  AD source(2.0, derivatives);
+  const double* storage = source.derivatives().data();
+  AD moved(std::move(source));
+  VERIFY(moved.derivatives().data() == storage);
+  AD assigned;
+  assigned = std::move(moved);
+  VERIFY(assigned.derivatives().data() == storage);
+  VERIFY_IS_EQUAL(assigned.value(), 2.0);
+  VERIFY_IS_EQUAL(assigned.derivatives(), derivatives);
+}
+
 EIGEN_DECLARE_TEST(autodiff_scalar) {
   for (int i = 0; i < g_repeat; i++) {
     CALL_SUBTEST_1(check_atan2<float>());
@@ -471,4 +496,5 @@ EIGEN_DECLARE_TEST(autodiff_scalar) {
     CALL_SUBTEST_11(check_additional_math<Vector2d>());
     CALL_SUBTEST_11(check_additional_math<VectorXd>());
   }
+  CALL_SUBTEST_12(check_move_transfers_derivatives<>());
 }
