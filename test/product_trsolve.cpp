@@ -658,33 +658,87 @@ void trsolve_extreme_diagonal(Index n, const Scalar& phase) {
   }
 }
 
-// b(k) / a(k, k) is about 0.95 max, while b(k) (1 / a(k, k)) passes through 1.05 max without fused multiply-adds:
-// the vector solver, which also takes matrices of one column, must not overflow where the quotient does not.
+// No solver, for one right-hand side or several, on either side, may overflow where b / a(k, k) does not. For
+// a(k, k) = (0.75, -0.25) the quotient is about (0.95, 0.65) max, while b (1 / a(k, k)) passes through 1.05 max without
+// fused multiply-adds. For a(k, k) = (1, 10) and b = (max, max) the quotient is (11, -9) max / 101, but the real part
+// of b conj(a / norm1(a)) is max (1 + 10) / 11 = max before rounding: unless diagonal_divider halves it, rounding the
+// two products overflows it (in double).
 template <typename Real, int StorageOrder>
 void trsolve_complex_near_overflow() {
   using Scalar = std::complex<Real>;
   using Tri = Matrix<Scalar, Dynamic, Dynamic, StorageOrder>;
+  using ColMajorRhs = Matrix<Scalar, Dynamic, Dynamic, ColMajor>;
+  using RowMajorRhs = Matrix<Scalar, Dynamic, Dynamic, RowMajor>;
   const Real big = (std::numeric_limits<Real>::max)();
-  const Scalar d(Real(0.75), Real(-0.25));
-  const Scalar b(Real(0.875) * big, Real(0.25) * big);
-  const Scalar expected(Real(0.95) * big, Real(0.65) * big);
-  const auto check = [&](const Tri& tri, bool upper, Index k, auto x) {
-    x(k) = b;
-    if (upper)
+  const Real big_over_101 = big / Real(101);
+  const Scalar cases[][3] = {
+      {Scalar(Real(0.75), Real(-0.25)), Scalar(Real(0.875) * big, Real(0.25) * big),
+       Scalar(Real(0.95) * big, Real(0.65) * big)},
+      {Scalar(Real(1), Real(10)), Scalar(big, big), Scalar(Real(11) * big_over_101, Real(-9) * big_over_101)}};
+  Scalar d, b, expected;
+  // Puts b in row k of a zero x (column k on the right) and solves: that row (column) becomes x(k), the rest stays 0.
+  const auto check = [&](const Tri& tri, bool upper, bool right, Index k, auto x) {
+    if (right)
+      x.col(k).setConstant(b);
+    else
+      x.row(k).setConstant(b);
+    if (upper && right)
+      tri.template triangularView<Upper>().template solveInPlace<OnTheRight>(x);
+    else if (upper)
       tri.template triangularView<Upper>().solveInPlace(x);
+    else if (right)
+      tri.template triangularView<Lower>().template solveInPlace<OnTheRight>(x);
     else
       tri.template triangularView<Lower>().solveInPlace(x);
     VERIFY(x.allFinite());
-    VERIFY_IS_APPROX(x(k), expected);
-  };
-  for (Index n : {1, 8, 9, 19}) {
-    for (Index k : {Index(0), n / 2, n - 1}) {
-      Tri tri = Tri::Identity(n, n);
-      tri(k, k) = d;
-      for (bool upper : {false, true}) {
-        check(tri, upper, k, Matrix<Scalar, Dynamic, 1>::Zero(n).eval());
-        check(tri, upper, k, Matrix<Scalar, Dynamic, Dynamic>::Zero(n, 1).eval());
+    for (Index i = 0; i < x.rows(); ++i) {
+      for (Index j = 0; j < x.cols(); ++j) {
+        if ((right ? j : i) == k)
+          VERIFY_IS_APPROX(x(i, j), expected);
+        else
+          VERIFY_IS_EQUAL(x(i, j), Scalar(0));
       }
+    }
+  };
+  for (const auto& c : cases) {
+    d = c[0];
+    b = c[1];
+    expected = c[2];
+    for (Index n : {1, 8, 9, 19, 70}) {
+      for (Index k : {Index(0), n / 2, n - 1}) {
+        Tri tri = Tri::Identity(n, n);
+        tri(k, k) = d;
+        for (bool upper : {false, true}) {
+          check(tri, upper, /*right=*/false, k, Matrix<Scalar, Dynamic, 1>::Zero(n).eval());
+          for (Index m : {1, 3, 16}) {
+            check(tri, upper, /*right=*/false, k, ColMajorRhs::Zero(n, m).eval());
+            check(tri, upper, /*right=*/false, k, RowMajorRhs::Zero(n, m).eval());
+            check(tri, upper, /*right=*/true, k, ColMajorRhs::Zero(m, n).eval());
+            check(tri, upper, /*right=*/true, k, RowMajorRhs::Zero(m, n).eval());
+          }
+        }
+      }
+    }
+  }
+}
+
+// (inf, 0) / (0.6, 0.8) = (inf, -inf) in packets and in scalar code alike: multiplying (inf, -inf) by the complex
+// number (s, 0) would give NaN through -inf * 0. On the right, the 17 rows of x fill whole packets and leave a tail
+// for every packet size from 2 to 16.
+template <typename Real>
+void trsolve_complex_infinite_rhs() {
+  using Scalar = std::complex<Real>;
+  using Mat = Matrix<Scalar, Dynamic, Dynamic>;
+  const Real inf = std::numeric_limits<Real>::infinity();
+  const Mat tri = Mat::Constant(1, 1, Scalar(Real(0.6), Real(0.8)));
+  for (bool right : {false, true}) {
+    Mat x = right ? Mat::Constant(17, 1, Scalar(inf, 0)) : Mat::Constant(1, 17, Scalar(inf, 0));
+    if (right)
+      tri.template triangularView<Lower>().template solveInPlace<OnTheRight>(x);
+    else
+      tri.template triangularView<Lower>().solveInPlace(x);
+    for (Index j = 0; j < x.cols(); ++j) {
+      for (Index i = 0; i < x.rows(); ++i) VERIFY_IS_EQUAL(x(i, j), Scalar(inf, -inf));
     }
   }
 }
@@ -861,6 +915,73 @@ void trsolve_register_panel_scalars() {
   STATIC_CHECK((!internal::trsv_solves_in_registers<half, half>::value));
 }
 
+// The integers modulo a prime: a field without ordering, abs or numeric_limits. Triangular solves need only the field
+// operations and equality, and are exact in it.
+struct trsolve_mod_prime {
+  static constexpr long long kPrime = 65521;
+  long long v = 0;
+  trsolve_mod_prime() = default;
+  trsolve_mod_prime(long long x) : v((x % kPrime + kPrime) % kPrime) {}
+  friend trsolve_mod_prime operator+(trsolve_mod_prime a, trsolve_mod_prime b) { return a.v + b.v; }
+  friend trsolve_mod_prime operator-(trsolve_mod_prime a, trsolve_mod_prime b) { return a.v - b.v; }
+  friend trsolve_mod_prime operator-(trsolve_mod_prime a) { return -a.v; }
+  friend trsolve_mod_prime operator*(trsolve_mod_prime a, trsolve_mod_prime b) { return a.v * b.v; }
+  // a / b = a b^(p - 2) by Fermat's little theorem.
+  friend trsolve_mod_prime operator/(trsolve_mod_prime a, trsolve_mod_prime b) {
+    trsolve_mod_prime inverse = 1;
+    for (long long e = kPrime - 2; e > 0; e >>= 1, b = b * b) {
+      if (e & 1) inverse = inverse * b;
+    }
+    return a * inverse;
+  }
+  trsolve_mod_prime& operator+=(trsolve_mod_prime b) { return *this = *this + b; }
+  trsolve_mod_prime& operator-=(trsolve_mod_prime b) { return *this = *this - b; }
+  trsolve_mod_prime& operator*=(trsolve_mod_prime b) { return *this = *this * b; }
+  trsolve_mod_prime& operator/=(trsolve_mod_prime b) { return *this = *this / b; }
+  friend bool operator==(trsolve_mod_prime a, trsolve_mod_prime b) { return a.v == b.v; }
+  friend bool operator!=(trsolve_mod_prime a, trsolve_mod_prime b) { return a.v != b.v; }
+};
+
+namespace Eigen {
+template <>
+struct NumTraits<trsolve_mod_prime> : GenericNumTraits<trsolve_mod_prime> {};
+}  // namespace Eigen
+
+template <int StorageOrder>
+void trsolve_field_scalar(Index n) {
+  using F = trsolve_mod_prime;
+  using Tri = Matrix<F, Dynamic, Dynamic, StorageOrder>;
+  using Mat = Matrix<F, Dynamic, Dynamic>;
+  const auto random_matrix = [](Index rows, Index cols, int lowest) {
+    Mat a(rows, cols);
+    for (Index j = 0; j < cols; ++j)
+      for (Index i = 0; i < rows; ++i) a(i, j) = F(internal::random<int>(lowest, int(F::kPrime) - 1));
+    return a;
+  };
+  Tri t = random_matrix(n, n, 0);
+  t.diagonal() = random_matrix(n, 1, 1);  // invertible
+  const Tri lower = t.template triangularView<Lower>(), upper = t.template triangularView<Upper>();
+  for (Index cols : {1, 5}) {
+    const Mat b = random_matrix(n, cols, 0);
+    Mat x = b;
+    t.template triangularView<Lower>().solveInPlace(x);
+    VERIFY(((lower * x).array() == b.array()).all());
+    x = b;
+    t.template triangularView<Upper>().solveInPlace(x);
+    VERIFY(((upper * x).array() == b.array()).all());
+    x = b.transpose();
+    t.template triangularView<Lower>().template solveInPlace<OnTheRight>(x);
+    VERIFY(((x * lower).array() == b.transpose().array()).all());
+    x = b.transpose();
+    t.template triangularView<Upper>().template solveInPlace<OnTheRight>(x);
+    VERIFY(((x * upper).array() == b.transpose().array()).all());
+  }
+  const Matrix<F, Dynamic, 1> b = random_matrix(n, 1, 0);
+  Matrix<F, Dynamic, 1> v = b;
+  t.template triangularView<Lower>().solveInPlace(v);
+  VERIFY(((lower * v).array() == b.array()).all());
+}
+
 EIGEN_DECLARE_TEST(product_trsolve) {
   for (int i = 0; i < g_repeat; i++) {
     // matrices
@@ -920,8 +1041,14 @@ EIGEN_DECLARE_TEST(product_trsolve) {
   CALL_SUBTEST_21((trsolve_extreme_diagonal<std::complex<double>, ColMajor>(19, std::complex<double>(0.6, 0.8))));
   CALL_SUBTEST_21((trsolve_extreme_diagonal<std::complex<double>, RowMajor>(19, std::complex<double>(0.6, 0.8))));
   CALL_SUBTEST_21((trsolve_complex_near_overflow<float, ColMajor>()));
+  CALL_SUBTEST_21((trsolve_complex_near_overflow<float, RowMajor>()));
   CALL_SUBTEST_21((trsolve_complex_near_overflow<double, ColMajor>()));
   CALL_SUBTEST_21((trsolve_complex_near_overflow<double, RowMajor>()));
+#ifndef EIGEN_TEST_NO_LONGDOUBLE
+  CALL_SUBTEST_21((trsolve_complex_near_overflow<long double, ColMajor>()));
+#endif
+  CALL_SUBTEST_21(trsolve_complex_infinite_rhs<float>());
+  CALL_SUBTEST_21(trsolve_complex_infinite_rhs<double>());
   CALL_SUBTEST_21(trsolve_lazy_triangle_evaluated_once());
   CALL_SUBTEST_21(trsolve_reciprocal_check_near_max<float>());
   CALL_SUBTEST_21(trsolve_reciprocal_check_near_max<double>());
@@ -932,4 +1059,7 @@ EIGEN_DECLARE_TEST(product_trsolve) {
   CALL_SUBTEST_21((trsolve_complex_division_range<float, ColMajor>()));
   CALL_SUBTEST_21((trsolve_complex_division_range<double, ColMajor>()));
   CALL_SUBTEST_21((trsolve_complex_division_range<double, RowMajor>()));
+  // 70 spans several panels of both the vector and the matrix solver.
+  CALL_SUBTEST_22(trsolve_field_scalar<ColMajor>(70));
+  CALL_SUBTEST_22(trsolve_field_scalar<RowMajor>(70));
 }
