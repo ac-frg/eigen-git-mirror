@@ -57,10 +57,10 @@ struct EigenBase {
   /** \returns a const reference to the derived object */
   EIGEN_DEVICE_FUNC constexpr const Derived& derived() const { return *static_cast<const Derived*>(this); }
 
-  EIGEN_DEVICE_FUNC inline constexpr Derived& const_cast_derived() const {
+  EIGEN_DEVICE_FUNC constexpr Derived& const_cast_derived() const {
     return *static_cast<Derived*>(const_cast<EigenBase*>(this));
   }
-  EIGEN_DEVICE_FUNC constexpr inline const Derived& const_derived() const { return *static_cast<const Derived*>(this); }
+  EIGEN_DEVICE_FUNC constexpr const Derived& const_derived() const { return *static_cast<const Derived*>(this); }
 
   /** \returns the number of rows. \sa cols(), RowsAtCompileTime */
   EIGEN_DEVICE_FUNC constexpr Index rows() const noexcept { return derived().rows(); }
@@ -74,7 +74,7 @@ struct EigenBase {
    *
    * Forwards to the derived class, which must provide an evalTo() accepting \a Dest. */
   template <typename Dest>
-  EIGEN_DEVICE_FUNC constexpr inline internal::eigenbase_evalto_forwarded evalTo(Dest& dst) const {
+  EIGEN_DEVICE_FUNC constexpr internal::eigenbase_evalto_forwarded evalTo(Dest& dst) const {
     // Without an evalTo of its own, the call below would resolve to this function and recurse forever. Not an
     // EIGEN_STATIC_ASSERT: EIGEN_NO_STATIC_ASSERT must not turn the error back into that recursion.
     static_assert(!std::is_same<decltype(derived().evalTo(dst)), internal::eigenbase_evalto_forwarded>::value,
@@ -85,7 +85,7 @@ struct EigenBase {
 
   /** \internal Don't use it, but do the equivalent: \code dst += *this; \endcode */
   template <typename Dest>
-  EIGEN_DEVICE_FUNC constexpr inline void addTo(Dest& dst) const {
+  EIGEN_DEVICE_FUNC constexpr void addTo(Dest& dst) const {
     // This is the default implementation,
     // derived class can reimplement it in a more optimized way.
     typename Dest::PlainObject res(rows(), cols());
@@ -95,7 +95,7 @@ struct EigenBase {
 
   /** \internal Don't use it, but do the equivalent: \code dst -= *this; \endcode */
   template <typename Dest>
-  EIGEN_DEVICE_FUNC constexpr inline void subTo(Dest& dst) const {
+  EIGEN_DEVICE_FUNC constexpr void subTo(Dest& dst) const {
     // This is the default implementation,
     // derived class can reimplement it in a more optimized way.
     typename Dest::PlainObject res(rows(), cols());
@@ -105,7 +105,7 @@ struct EigenBase {
 
   /** \internal Don't use it, but do the equivalent: \code dst.applyOnTheRight(*this); \endcode */
   template <typename Dest>
-  EIGEN_DEVICE_FUNC constexpr inline void applyThisOnTheRight(Dest& dst) const {
+  EIGEN_DEVICE_FUNC constexpr void applyThisOnTheRight(Dest& dst) const {
     // This is the default implementation,
     // derived class can reimplement it in a more optimized way.
     dst = dst * this->derived();
@@ -113,16 +113,16 @@ struct EigenBase {
 
   /** \internal Don't use it, but do the equivalent: \code dst.applyOnTheLeft(*this); \endcode */
   template <typename Dest>
-  EIGEN_DEVICE_FUNC constexpr inline void applyThisOnTheLeft(Dest& dst) const {
+  EIGEN_DEVICE_FUNC constexpr void applyThisOnTheLeft(Dest& dst) const {
     // This is the default implementation,
     // derived class can reimplement it in a more optimized way.
     dst = this->derived() * dst;
   }
 
   template <typename Device>
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE DeviceWrapper<Derived, Device> device(Device& device);
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr DeviceWrapper<Derived, Device> device(Device& device);
   template <typename Device>
-  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE DeviceWrapper<const Derived, Device> device(Device& device) const;
+  EIGEN_DEVICE_FUNC EIGEN_STRONG_INLINE constexpr DeviceWrapper<const Derived, Device> device(Device& device) const;
 };
 
 /***************************************************************************
